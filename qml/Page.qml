@@ -41,10 +41,20 @@ Item {
     readonly property int columns: 3
     readonly property real cellWidth: Math.floor(width / columns)
     readonly property real cellHeight: Math.round((cellWidth - Theme.spaceSmall) * 9 / 16) + Theme.spaceSmall
-    // Up to four rows show; more scroll.
-    readonly property int rows: Math.min(Math.ceil(shown.length / columns), 4)
+    // The control center's `tallest`: the most height it gives a page
+    // before it clips it. Found up the parents, 480 px when it isn't there.
+    readonly property real room: {
+        for (let item = parent; item; item = item.parent)
+            if (item.tallest !== undefined)
+                return item.tallest;
+        return 480;
+    }
+    readonly property real chrome: toolbar.height + filters.height + Theme.spaceMedium * 2
+    // The grid takes what's left of `room`, at least one row, and scrolls
+    // the rest, so the last row can come fully into view.
+    readonly property real gridHeight: Math.max(cellHeight, Math.min(Math.ceil(shown.length / columns) * cellHeight, room - chrome))
 
-    implicitHeight: toolbar.height + filters.height + Theme.spaceMedium * 2 + (shown.length === 0 ? 80 : rows * cellHeight)
+    implicitHeight: chrome + (shown.length === 0 ? 80 : gridHeight)
 
     Item {
         id: toolbar
@@ -175,7 +185,7 @@ Item {
         anchors.top: filters.bottom
         anchors.topMargin: Theme.spaceMedium
         width: root.cellWidth * root.columns
-        height: root.rows * root.cellHeight
+        height: root.gridHeight
         cellWidth: root.cellWidth
         cellHeight: root.cellHeight
         clip: true
