@@ -12,6 +12,9 @@ reads skwd-walld through `skwd-helm`, so wallpapers applied from anywhere
 - **Wallpapers page.** The library as pictures, with Recent, Favourites,
   All, Scenes, Videos and Images filters and a search box. A click applies,
   a right click toggles the favourite, and the wallpaper showing has an outline.
+  With two screens or more, a switch next to the search box picks where a
+  click and Random apply: All screens, or one screen named by where it sits
+  (Left and Right, Left, Middle and Right, or Screen 1, 2...).
 - **Launcher.** Type `wp ` and a name. With nothing after it, the recent
   wallpapers and the favourites come first.
 - **Island.** A short notice with the picture and the name when a screen
@@ -90,7 +93,7 @@ Run it again after each skwd-paper-bin update. To undo it, delete
 
 | Action | |
 |---|---|
-| `random [we\|video\|static\|any] [favourites]` | A random wallpaper |
+| `random [we\|video\|static\|any] [favourites] [output]` | A random wallpaper |
 | `back`, `forward` `[output]` | Through the history |
 | `next`, `prev` `[output]` | Through the playlist |
 | `toggle`, `pause`, `resume` | Freeze animated wallpapers |

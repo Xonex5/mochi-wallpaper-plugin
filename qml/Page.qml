@@ -1,10 +1,12 @@
 import QtQuick
+import Quickshell
 import Quickshell.Widgets
 import qs.island
 
 // The control center page: skwd's library as pictures, with a search box
-// and a filter above. A click applies the wallpaper to every screen, a right
-// click marks it as a favourite. The one showing has an outline.
+// and a filter above. A click applies the wallpaper to the screen picked
+// next to the search box, or to every screen, a right click marks it as a
+// favourite. The one showing there has an outline.
 Item {
     id: root
 
@@ -14,7 +16,16 @@ Item {
     readonly property var counts: payload?.counts ?? ({})
     readonly property bool available: payload?.available ?? false
     // Every key a screen shows.
-    readonly property var showing: (payload?.outputs ?? []).map(output => output.key)
+    readonly property var showing: (payload?.outputs ?? []).filter(output => onScreen === "" || output.name === onScreen).map(output => output.key)
+    // skwd's screens from left to right, with where Quickshell puts them.
+    readonly property var screens: {
+        const x = name => Quickshell.screens.find(screen => screen.name === name)?.x ?? 0;
+        return (payload?.outputs ?? []).slice().sort((a, b) => x(a.name) - x(b.name) || a.name.localeCompare(b.name));
+    }
+    // The screen a click applies to, by name, or "" for every screen.
+    property string target: ""
+    // `target` while that screen is plugged in, else every screen.
+    readonly property string onScreen: screens.some(output => output.name === target) ? target : ""
     property string filter: recent.length > 0 ? "recent" : "all"
 
     readonly property var shown: {
@@ -64,7 +75,7 @@ Item {
 
         Rectangle {
             anchors.left: parent.left
-            anchors.right: buttons.left
+            anchors.right: screenPicker.visible ? screenPicker.left : buttons.left
             anchors.rightMargin: Theme.spaceMedium
             height: parent.height
             radius: height / 2
@@ -103,6 +114,36 @@ Item {
             }
         }
 
+        // Which screen a click or Random applies to, shown with two
+        // screens or more. The names come from where the screens sit:
+        // Left and Right with two, Left, Middle and Right with three,
+        // numbers past that.
+        Segmented {
+            id: screenPicker
+
+            anchors.right: buttons.left
+            anchors.rightMargin: Theme.spaceMedium
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.screens.length > 1
+            width: 92 * options.length
+            height: parent.height
+            options: {
+                const count = root.screens.length;
+                const names = count === 2 ? ["Left", "Right"] : count === 3 ? ["Left", "Middle", "Right"] : [];
+                return [
+                    {
+                        "value": "",
+                        "label": "All screens"
+                    }
+                ].concat(root.screens.map((output, index) => ({
+                            "value": output.name,
+                            "label": names[index] ?? `Screen ${index + 1}`
+                        })));
+            }
+            current: root.onScreen
+            onPicked: value => root.target = value
+        }
+
         Row {
             id: buttons
 
@@ -116,7 +157,9 @@ Item {
                 onClicked: {
                     const kinds = ["we", "video", "static"];
                     const kind = kinds.includes(root.filter) ? root.filter : "any";
-                    Daemon.command("skwd", "random", root.filter === "favourites" ? ["any", "true"] : [kind]);
+                    const favourites = root.filter === "favourites";
+                    const args = [favourites ? "any" : kind, favourites ? "true" : "false"];
+                    Daemon.command("skwd", "random", root.onScreen === "" ? args : args.concat([root.onScreen]));
                 }
             }
 
@@ -311,7 +354,7 @@ Item {
                         if (mouse.button === Qt.RightButton)
                             Daemon.command("skwd", "favourite", [cell.modelData.key]);
                         else
-                            Daemon.command("skwd", "apply", [cell.modelData.key]);
+                            Daemon.command("skwd", "apply", root.onScreen === "" ? [cell.modelData.key] : [cell.modelData.key, root.onScreen]);
                     }
                 }
             }
