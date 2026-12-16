@@ -6,7 +6,7 @@
 
 [plugin]
 id = "skwd"
-name = "Skwd wallpaper"
+name = "Mochi wallpaper plugin"
 version = "0.1.0"
 description = "Skwd-wall's wallpapers on the control center, the launcher and the island"
 api = 1

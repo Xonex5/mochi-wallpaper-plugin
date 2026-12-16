@@ -1,0 +1,275 @@
+diff --git a/crates/paper-scene/src/shader.rs b/crates/paper-scene/src/shader.rs
+index 1114afa..dacf2fd 100644
+--- a/crates/paper-scene/src/shader.rs
++++ b/crates/paper-scene/src/shader.rs
+@@ -53,6 +53,12 @@ pub const PRELUDE: &str = r"#version 450
+ #define MAKE_SAMPLER2D_ARGUMENT(s) s
+ #define mul(v, m) ((m) * (v))
+ vec2 mix(vec2 before, vec2 after, bool select) { return select ? after : before; }
++vec2 pow(float x, vec2 y) { return pow(vec2(x), y); }
++vec3 pow(float x, vec3 y) { return pow(vec3(x), y); }
++vec4 pow(float x, vec4 y) { return pow(vec4(x), y); }
++vec2 pow(vec2 x, float y) { return pow(x, vec2(y)); }
++vec3 pow(vec3 x, float y) { return pow(x, vec3(y)); }
++vec4 pow(vec4 x, float y) { return pow(x, vec4(y)); }
+ ";
+ 
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+@@ -1632,6 +1638,13 @@ pub fn translate_with(
+             });
+         }
+     }
++    if stage == Stage::Fragment {
++        for shadow in &shadows {
++            if shadow.own > 0 && shadow.width > shadow.own {
++                body = widen_swizzles(&body, &shadow.name, shadow.own);
++            }
++        }
++    }
+     let mut offset = 0usize;
+     for uniform in &mut uniforms {
+         let align = uniform.std140_align();
+@@ -1696,6 +1709,50 @@ pub fn translate_with(
+     Translated { source: out, uniforms, samplers, block_size: block_size.max(16) }
+ }
+ 
++/// Wallpaper Engine sizes a varying by its vertex-stage declaration, so a
++/// fragment shader that declares `vec2 v_TexCoord` can still read
++/// `v_TexCoord.zw`. Reads past the fragment's own width go to the full-width
++/// interface variable instead of the narrowed local copy.
++fn widen_swizzles(body: &str, name: &str, own: u32) -> String {
++    let bytes = body.as_bytes();
++    let mut out = String::with_capacity(body.len());
++    let mut idx = 0;
++    let mut copied = 0;
++    while let Some(found) = body[idx..].find(name) {
++        let start = idx + found;
++        let end = start + name.len();
++        idx = end;
++        if (start > 0 && is_word_char(bytes[start - 1])) || bytes.get(end) != Some(&b'.') {
++            continue;
++        }
++        let swizzle: &str = {
++            let rest = &body[end + 1..];
++            let len = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
++            &rest[..len]
++        };
++        let index = |ch: char| match ch {
++            'x' | 'r' | 's' => Some(0),
++            'y' | 'g' | 't' => Some(1),
++            'z' | 'b' | 'p' => Some(2),
++            'w' | 'a' | 'q' => Some(3),
++            _ => None,
++        };
++        let components: Option<Vec<u32>> = swizzle.chars().map(index).collect();
++        let Some(components) = components.filter(|c| !c.is_empty() && c.len() <= 4) else {
++            continue;
++        };
++        if components.iter().all(|&component| component < own) {
++            continue;
++        }
++        out.push_str(&body[copied..start]);
++        out.push_str("skwd_io_");
++        out.push_str(name);
++        copied = end;
++    }
++    out.push_str(&body[copied..]);
++    out
++}
++
+ fn block_text(uniforms: &[Uniform]) -> String {
+     if uniforms.is_empty() {
+         return String::new();
+diff --git a/crates/paper-vk/Cargo.toml b/crates/paper-vk/Cargo.toml
+index fbe3cb0..f684197 100644
+--- a/crates/paper-vk/Cargo.toml
++++ b/crates/paper-vk/Cargo.toml
+@@ -15,7 +15,7 @@ path = "src/main.rs"
+ anyhow = { workspace = true }
+ serde_json = { workspace = true }
+ serde = { workspace = true, optional = true }
+-sha2 = { version = "0.10", optional = true }
++sha2 = "0.10"
+ paper-log = { path = "../paper-log" }
+ paper-runtime = { path = "../paper-runtime" }
+ tracing = { workspace = true }
+@@ -47,7 +47,7 @@ pkg-config = "0.3"
+ 
+ [features]
+ default = ["shared-device"]
+-shared-device = ["dep:serde", "dep:sha2"]
++shared-device = ["dep:serde"]
+ 
+ [package.metadata.cargo-machete]
+ ignored = ["cc", "pkg-config", "wayland-backend"]
+diff --git a/crates/paper-vk/src/app/scene/media.rs b/crates/paper-vk/src/app/scene/media.rs
+index 593d180..7c6e383 100644
+--- a/crates/paper-vk/src/app/scene/media.rs
++++ b/crates/paper-vk/src/app/scene/media.rs
+@@ -10,7 +10,7 @@ use std::os::unix::fs::OpenOptionsExt;
+ use std::os::unix::net::UnixStream;
+ use std::sync::{Arc, Mutex};
+ use std::thread::JoinHandle;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+ const PATH: &str = "/org/mpris/MediaPlayer2";
+@@ -20,6 +20,11 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+ const MEDIA_STATUS: &str = "mediaStatusChanged";
+ const ENABLED_FIELD: &str = "enabled";
+ const PEEK_FLAGS: libc::c_int = libc::MSG_PEEK | libc::MSG_DONTWAIT;
++/// How long to keep checking the art cache for a remote URL. The renderer's
++/// seccomp filter blocks network sockets, so remote art only arrives when an
++/// unsandboxed helper downloads it into [`art_cache_path`].
++const ART_CACHE_WAIT: Duration = Duration::from_secs(8);
++const ART_CACHE_POLL_MS: libc::c_int = 200;
+ 
+ enum BusState {
+     Starting,
+@@ -182,6 +187,19 @@ fn current(
+         proxy.method_call("org.freedesktop.DBus", "ListNames", ())?;
+     names.retain(|name| name.starts_with("org.mpris.MediaPlayer2."));
+     names.sort_by_key(|name| (name != previous, name.clone()));
++    // SKWD_MEDIA_PLAYERS="spotify,spotifast": the first of these players
++    // that exists wins, playing or not, before any other player.
++    for wanted in preferred_players() {
++        for name in names.iter().filter(|name| player_matches(name, &wanted)) {
++            if stopped(stop) {
++                break;
++            }
++            let proxy = connection.with_proxy(name.as_str(), PATH, Duration::from_millis(150));
++            if let Ok(properties) = proxy.get_all(PLAYER) {
++                return Ok((name.clone(), properties));
++            }
++        }
++    }
+     let mut selected = (String::new(), PropMap::new());
+     for name in names.into_iter().take(32) {
+         if stopped(stop) {
+@@ -202,6 +220,23 @@ fn current(
+     Ok(selected)
+ }
+ 
++fn preferred_players() -> Vec<String> {
++    std::env::var("SKWD_MEDIA_PLAYERS")
++        .unwrap_or_default()
++        .split(',')
++        .map(|player| player.trim().to_lowercase())
++        .filter(|player| !player.is_empty())
++        .collect()
++}
++
++/// `org.mpris.MediaPlayer2.spotify` and `...spotify.instance42` match
++/// `spotify`; `...spotifyd` doesn't.
++fn player_matches(name: &str, wanted: &str) -> bool {
++    let Some(player) = name.strip_prefix("org.mpris.MediaPlayer2.") else { return false };
++    let player = player.to_lowercase();
++    player == wanted || player.strip_prefix(wanted).is_some_and(|rest| rest.starts_with('.'))
++}
++
+ fn stopped(stop: &UnixStream) -> bool {
+     let mut byte = 0_u8;
+     unsafe { libc::recv(stop.as_raw_fd(), (&raw mut byte).cast(), 1, PEEK_FLAGS) == 0 }
+@@ -278,6 +313,7 @@ fn watch(
+     let mut art_url = String::new();
+     let mut art = None;
+     let mut thumbnail = thumbnail_event(None);
++    let mut waiting: Option<(String, Instant)> = None;
+     loop {
+         if stopped(stop) {
+             break;
+@@ -289,8 +325,24 @@ fn watch(
+             .unwrap_or_default();
+         let art_changed = url != art_url;
+         if art_changed {
+-            art = load_art(&url).ok();
++            art = if url.is_empty() {
++                None
++            } else {
++                load_art(&url)
++                    .inspect_err(|error| tracing::warn!(%error, url, "media album art failed"))
++                    .ok()
++            };
+             thumbnail = thumbnail_event(art.as_ref());
++            if art.is_none()
++                && is_remote(&url)
++                && !art_cache_path(&url).is_some_and(|path| path.is_file())
++            {
++                if waiting.as_ref().is_none_or(|(pending, _)| *pending != url) {
++                    waiting = Some((url.clone(), Instant::now() + ART_CACHE_WAIT));
++                }
++            } else {
++                waiting = None;
++            }
+             art_url = url;
+         }
+         let mut events = events(&properties);
+@@ -313,7 +365,20 @@ fn watch(
+                 },
+                 libc::pollfd { fd: stop.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+             ];
+-            let result = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
++            if waiting.as_ref().is_some_and(|(_, deadline)| Instant::now() >= *deadline) {
++                waiting = None;
++            }
++            let timeout = if waiting.is_some() { ART_CACHE_POLL_MS } else { -1 };
++            let result = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
++            if result == 0 {
++                if let Some((pending, _)) = &waiting
++                    && art_cache_path(pending).is_some_and(|path| path.is_file())
++                {
++                    art_url.clear();
++                    break;
++                }
++                continue;
++            }
+             if result < 0 {
+                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                     continue;
+@@ -366,6 +431,7 @@ fn load_art(raw: &str) -> Result<Pixels> {
+             file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+             bytes
+         }
++        "http" | "https" if let Some(bytes) = read_cached_art(raw) => bytes,
+         "http" | "https" => {
+             let agent: ureq::Agent = ureq::Agent::config_builder()
+                 .timeout_global(Some(Duration::from_secs(2)))
+@@ -386,6 +452,37 @@ fn load_art(raw: &str) -> Result<Pixels> {
+     Ok(Pixels::rgba(image.width(), image.height(), image.into_raw()))
+ }
+ 
++fn is_remote(raw: &str) -> bool {
++    raw.starts_with("https://") || raw.starts_with("http://")
++}
++
++/// `$XDG_CACHE_HOME/skwd-paper/media-art/<sha256 of the URL>`, written by a
++/// helper outside the sandbox (see `skwd-media-art`).
++fn art_cache_path(raw: &str) -> Option<std::path::PathBuf> {
++    use sha2::Digest;
++    let base = std::env::var_os("XDG_CACHE_HOME")
++        .filter(|dir| !dir.is_empty())
++        .map(std::path::PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cache")))?;
++    let digest = sha2::Sha256::digest(raw.as_bytes());
++    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
++    Some(base.join("skwd-paper").join("media-art").join(name))
++}
++
++fn read_cached_art(raw: &str) -> Option<Vec<u8>> {
++    let file = std::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NONBLOCK)
++        .open(art_cache_path(raw)?)
++        .ok()?;
++    if !file.metadata().ok()?.is_file() {
++        return None;
++    }
++    let mut bytes = Vec::new();
++    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
++    Some(bytes)
++}
++
+ fn thumbnail_event(pixels: Option<&Pixels>) -> Value {
+     let Some(pixels) = pixels else {
+         return json!({"hasThumbnail":false,"primaryColor":[0,0,0],"secondaryColor":[0,0,0],"tertiaryColor":[0,0,0],"textColor":[1,1,1],"highContrastColor":[1,1,1]});

@@ -1,9 +1,10 @@
-# Skwd wallpaper for Mochi
+# Mochi wallpaper plugin
 
-A [Mochi](https://github.com/DavidutzDev/mochi) plugin for
-[skwd-wall](https://github.com/liixini/skwd-wall). It reads skwd-walld through
-`skwd-helm`, so wallpapers applied from anywhere (the picker, a playlist, a
-schedule) show up here.
+Needs [skwd-wall](https://github.com/liixini/skwd-wall).
+
+A [Mochi](https://github.com/DavidutzDev/mochi) plugin for skwd-wall. It
+reads skwd-walld through `skwd-helm`, so wallpapers applied from anywhere
+(the picker, a playlist, a schedule) show up here.
 
 - **Control center card.** The focused screen's wallpaper, its name, and
   buttons for back, random, forward, pause, mute, favourite and the picker.
@@ -20,6 +21,68 @@ Workshop wallpapers rated Mature or Questionable are pixelated on the page
 until hovered (`mature = "blur"`). `"hide"` leaves them out and `"show"`
 shows them as they are. The rating comes from each wallpaper's
 `project.json`, and many uploads are rated Everyone whatever they show.
+
+## Install
+
+1. Install skwd-wall and start `skwd-walld`. On Arch, from the AUR:
+   `yay -S skwd-wall-v2-bin`, then `systemctl --user enable --now skwd-walld`.
+   `skwd-helm list` should print your wallpapers.
+2. List the plugin in `~/.config/mochi/plugins.toml`:
+
+   ```toml
+   [plugins.skwd]
+   source = "git:github.com/Xonex5/mochi-wallpaper-plugin:main"
+   ```
+
+3. `mochi plugins install skwd` builds it (it needs Rust).
+4. Add `"skwd"` to `modules`. The settings panel keeps its own copy of
+   `modules` in `~/.config/mochi/changes.toml`, so add it there when that file
+   has one. Then run `mochi reload`.
+
+See `settings.toml` for the options.
+
+## Spotify music player scenes
+
+Wallpaper Engine scenes that show the song playing, like
+[Rolling Loud [Music Player For Spotify]](https://steamcommunity.com/sharedfiles/filedetails/?id=2964987686),
+don't fully work with skwd-wall 1.0.0-beta.29. The `spotify/` folder fixes
+them with a patch to skwd-wall's renderer, `skwd-wall-vk` from
+[skwd-paper](https://github.com/liixini/skwd-paper):
+
+- **Album cover.** The renderer blocks network sockets, so it can't download
+  Spotify's cover and the scene shows an empty square. The patched renderer
+  reads covers from `~/.cache/skwd-paper/media-art`, and `skwd-media-art`, a
+  small user service, downloads each new cover there with `playerctl` and
+  `curl`. The colors taken from the cover then work too.
+- **Shader errors.** Some effects failed to compile and were left out:
+  `pow()` between a float and a vector, and swizzles like `.zw` on a value
+  the fragment shader declares smaller than the vertex shader does. The
+  patch fixes the shader translator.
+- **Player priority.** The renderer showed the first player that was
+  playing, so a YouTube video in the browser took over the scene. With
+  `SKWD_MEDIA_PLAYERS=spotifast,spotify`, the first of those players that is
+  open wins, playing or paused. Other players show only when none of them
+  is open.
+
+To install it, you need `git`, Rust, `vulkan-headers`, `nasm`, `playerctl`
+and `curl`:
+
+```sh
+./spotify/install.sh
+```
+
+The script clones skwd-paper at `v1.0.0-beta.29`, applies
+`spotify/skwd-paper.patch`, builds `skwd-wall-vk` and installs it in
+`~/.local/lib/skwd-paper-local`. It then installs and starts
+`skwd-media-art.service`, adds a drop-in to `skwd-walld.service` that points
+`SKWD_WALL_PAPER_VK` at the new renderer and sets `SKWD_MEDIA_PLAYERS`, and
+restarts skwd-walld. Set `SKWD_MEDIA_PLAYERS` before running it to pick other
+players, with the names after `org.mpris.MediaPlayer2.` in
+`playerctl --list-all`.
+
+Run it again after each skwd-paper-bin update. To undo it, delete
+`~/.config/systemd/user/skwd-walld.service.d/local-renderer.conf`, run
+`systemctl --user disable --now skwd-media-art` and restart skwd-walld.
 
 ## Actions
 
@@ -51,16 +114,6 @@ preset = "wallpaper"
 wallpaper = "~/.cache/mochi/skwd-wallpaper.webp"
 ```
 
-## Install
+## License
 
-```toml
-# ~/.config/mochi/plugins.toml
-[plugins.skwd]
-source = "path:plugins/skwd"
-```
-
-```sh
-mochi plugins install skwd
-```
-
-Then add `"skwd"` to `modules`. See `settings.toml` for the options.
+MIT. `spotify/skwd-paper.patch` changes skwd-paper, which is MIT too.

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Downloads MPRIS album art (http/https URLs, e.g. Spotify) into the cache that
+# the patched skwd-wall-vk reads. The renderer itself has no network access.
+set -u
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/skwd-paper/media-art"
+mkdir -p "$dir"
+
+fetch() {
+    local url=$1 key tmp
+    case $url in http://* | https://*) ;; *) return 0 ;; esac
+    key=$(printf '%s' "$url" | sha256sum | cut -d' ' -f1)
+    [ -s "$dir/$key" ] && return 0
+    tmp=$(mktemp "$dir/.part.XXXXXX") || return 0
+    if curl -fsSL --proto '=http,https' --max-time 15 --max-filesize 8388608 -o "$tmp" -- "$url"; then
+        mv -f -- "$tmp" "$dir/$key"
+    else
+        rm -f -- "$tmp"
+    fi
+    # Keep the 300 most recent covers.
+    find "$dir" -maxdepth 1 -type f ! -name '.part.*' -printf '%T@ %p\n' |
+        sort -rn | tail -n +301 | cut -d' ' -f2- | xargs -r -d '\n' rm -f --
+}
+
+playerctl --all-players --follow metadata --format '{{mpris:artUrl}}' 2>/dev/null |
+    while IFS= read -r url; do
+        [ -n "$url" ] && fetch "$url" &
+    done
