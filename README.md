@@ -12,9 +12,11 @@ reads skwd-walld through `skwd-helm`, so wallpapers applied from anywhere
 - **Wallpapers page.** The library as pictures, with Recent, Favourites,
   All, Scenes, Videos and Images filters and a search box. A click applies,
   a right click toggles the favourite, and the wallpaper showing has an outline.
-  With two screens or more, a switch next to the search box picks where a
-  click and Random apply: All screens, or one screen named by where it sits
-  (Left and Right, Left, Middle and Right, or Screen 1, 2...).
+  With two screens or more, a map next to the search box shows the screens
+  where the compositor puts them, each with its wallpaper, for any number
+  of screens and any layout. Click a screen and a click on a wallpaper, or
+  Random, applies to that screen only. Click it again, or All screens, to
+  apply to every screen.
 - **Launcher.** Type `wp ` and a name. With nothing after it, the recent
   wallpapers and the favourites come first.
 - **Island.** A short notice with the picture and the name when a screen

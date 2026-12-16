@@ -4,9 +4,9 @@ import Quickshell.Widgets
 import qs.island
 
 // The control center page: skwd's library as pictures, with a search box
-// and a filter above. A click applies the wallpaper to the screen picked
-// next to the search box, or to every screen, a right click marks it as a
-// favourite. The one showing there has an outline.
+// and a filter above. A click applies the wallpaper to the screen picked on
+// the map next to the search box, or to every screen, a right click marks
+// it as a favourite. The one showing there has an outline.
 Item {
     id: root
 
@@ -15,17 +15,48 @@ Item {
     readonly property var recent: payload?.recent ?? []
     readonly property var counts: payload?.counts ?? ({})
     readonly property bool available: payload?.available ?? false
-    // Every key a screen shows.
+    // Every key the picked screen shows, or every screen with none picked.
     readonly property var showing: (payload?.outputs ?? []).filter(output => onScreen === "" || output.name === onScreen).map(output => output.key)
-    // skwd's screens from left to right, with where Quickshell puts them.
+    // skwd's screens where the compositor puts them, in logical pixels,
+    // from 0,0 at the top left of the lot. A screen Quickshell doesn't know
+    // goes to the right of the others as 1920x1080.
     readonly property var screens: {
-        const x = name => Quickshell.screens.find(screen => screen.name === name)?.x ?? 0;
-        return (payload?.outputs ?? []).slice().sort((a, b) => x(a.name) - x(b.name) || a.name.localeCompare(b.name));
+        const outputs = (payload?.outputs ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
+        const mature = new Set(library.filter(item => item.mature).map(item => item.key));
+        const placed = outputs.map(output => {
+            const screen = Quickshell.screens.find(screen => screen.name === output.name);
+            return {
+                "name": output.name,
+                "thumb": output.thumb,
+                "title": output.title,
+                "mature": mature.has(output.key),
+                "model": screen?.model ?? "",
+                "known": screen !== undefined,
+                "x": screen?.x ?? 0,
+                "y": screen?.y ?? 0,
+                "width": screen?.width || 1920,
+                "height": screen?.height || 1080
+            };
+        });
+        let right = Math.max(0, ...placed.filter(screen => screen.known).map(screen => screen.x + screen.width));
+        for (const screen of placed.filter(screen => !screen.known)) {
+            screen.x = right;
+            right += screen.width;
+        }
+        const left = Math.min(...placed.map(screen => screen.x));
+        const top = Math.min(...placed.map(screen => screen.y));
+        for (const screen of placed) {
+            screen.x -= left;
+            screen.y -= top;
+        }
+        return placed;
     }
     // The screen a click applies to, by name, or "" for every screen.
     property string target: ""
     // `target` while that screen is plugged in, else every screen.
-    readonly property string onScreen: screens.some(output => output.name === target) ? target : ""
+    readonly property string onScreen: screens.some(screen => screen.name === target) ? target : ""
+    // The screen under the pointer on the map, for the search box's hint.
+    property var hovered: null
     property string filter: recent.length > 0 ? "recent" : "all"
 
     readonly property var shown: {
@@ -71,13 +102,14 @@ Item {
         id: toolbar
 
         width: parent.width
-        height: 32
+        height: Math.max(32, screenMap.visible ? screenMap.height : 0)
 
         Rectangle {
             anchors.left: parent.left
-            anchors.right: screenPicker.visible ? screenPicker.left : buttons.left
+            anchors.right: screenMap.visible ? allScreens.left : buttons.left
             anchors.rightMargin: Theme.spaceMedium
-            height: parent.height
+            anchors.verticalCenter: parent.verticalCenter
+            height: 32
             radius: height / 2
             color: Theme.surface
 
@@ -107,41 +139,133 @@ Item {
 
                 Text {
                     visible: search.text === ""
-                    text: root.available ? `${root.counts.all ?? 0} wallpapers` : (root.payload?.problem ?? "Skwd isn't running")
+                    text: {
+                        if (!root.available)
+                            return root.payload?.problem ?? "Skwd isn't running";
+                        const count = `${root.counts.all ?? 0} wallpapers`;
+                        if (root.hovered)
+                            return root.hovered.model ? `${root.hovered.name}, ${root.hovered.model}` : root.hovered.name;
+                        return root.onScreen === "" ? count : `${count}, for ${root.onScreen}`;
+                    }
+                    elide: Text.ElideRight
+                    width: search.width
                     color: Theme.muted
                     font: search.font
                 }
             }
         }
 
-        // Which screen a click or Random applies to, shown with two
-        // screens or more. The names come from where the screens sit:
-        // Left and Right with two, Left, Middle and Right with three,
-        // numbers past that.
-        Segmented {
-            id: screenPicker
+        // Every screen at once, the default. Shown with two screens or more.
+        Rectangle {
+            id: allScreens
+
+            readonly property bool picked: root.onScreen === ""
+
+            anchors.right: screenMap.left
+            anchors.rightMargin: Theme.spaceSmall
+            anchors.verticalCenter: parent.verticalCenter
+            visible: screenMap.visible
+            width: allLabel.implicitWidth + 24
+            height: 32
+            radius: height / 2
+            color: picked ? Theme.foreground : allArea.containsMouse ? Theme.raised : Theme.surface
+
+            Text {
+                id: allLabel
+
+                anchors.centerIn: parent
+                text: "All screens"
+                color: allScreens.picked ? Theme.background : Theme.foreground
+                font.pixelSize: Theme.textBody
+                font.family: Theme.fontFamily
+                font.weight: Font.Medium
+            }
+
+            MouseArea {
+                id: allArea
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.target = ""
+            }
+        }
+
+        // The screens as they sit on the desk, scaled down to fit 260x48,
+        // each with its wallpaper. A click picks one, a click on the picked
+        // one goes back to every screen.
+        Item {
+            id: screenMap
+
+            readonly property real wide: Math.max(1, ...root.screens.map(screen => screen.x + screen.width))
+            readonly property real tall: Math.max(1, ...root.screens.map(screen => screen.y + screen.height))
+            readonly property real scale: Math.min(260 / wide, 48 / tall)
 
             anchors.right: buttons.left
             anchors.rightMargin: Theme.spaceMedium
             anchors.verticalCenter: parent.verticalCenter
             visible: root.screens.length > 1
-            width: 92 * options.length
-            height: parent.height
-            options: {
-                const count = root.screens.length;
-                const names = count === 2 ? ["Left", "Right"] : count === 3 ? ["Left", "Middle", "Right"] : [];
-                return [
-                    {
-                        "value": "",
-                        "label": "All screens"
+            width: Math.round(wide * scale)
+            height: Math.round(tall * scale)
+
+            Repeater {
+                model: root.screens
+
+                Item {
+                    id: spot
+
+                    required property var modelData
+                    readonly property bool picked: root.onScreen === "" || root.onScreen === modelData.name
+
+                    x: Math.round(modelData.x * screenMap.scale) + 1
+                    y: Math.round(modelData.y * screenMap.scale) + 1
+                    width: Math.round(modelData.width * screenMap.scale) - 2
+                    height: Math.round(modelData.height * screenMap.scale) - 2
+
+                    ClippingRectangle {
+                        anchors.fill: parent
+                        radius: 4
+                        color: Theme.raised
+                        opacity: spot.picked ? 1 : 0.45
+
+                        Image {
+                            // Pixelated like the grid's, with `mature = "blur"`.
+                            readonly property bool veiled: (root.payload?.blur ?? false) && spot.modelData.mature && !spotArea.containsMouse
+
+                            anchors.fill: parent
+                            source: spot.modelData.thumb ? `file://${spot.modelData.thumb}` : ""
+                            sourceSize.width: veiled ? 8 : 160
+                            sourceSize.height: veiled ? 5 : 90
+                            smooth: !veiled
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                        }
                     }
-                ].concat(root.screens.map((output, index) => ({
-                            "value": output.name,
-                            "label": names[index] ?? `Screen ${index + 1}`
-                        })));
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 4
+                        color: "transparent"
+                        border.width: root.onScreen === spot.modelData.name ? 2 : spotArea.containsMouse ? 1 : 0
+                        border.color: root.onScreen === spot.modelData.name ? Theme.accent : Theme.highlight
+                    }
+
+                    MouseArea {
+                        id: spotArea
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.target = root.onScreen === spot.modelData.name ? "" : spot.modelData.name
+                        onContainsMouseChanged: {
+                            if (containsMouse)
+                                root.hovered = spot.modelData;
+                            else if (root.hovered?.name === spot.modelData.name)
+                                root.hovered = null;
+                        }
+                    }
+                }
             }
-            current: root.onScreen
-            onPicked: value => root.target = value
         }
 
         Row {
