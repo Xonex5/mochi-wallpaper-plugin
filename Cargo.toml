@@ -1,0 +1,16 @@
+[package]
+name = "mochi-plugin-skwd"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "skwd"
+path = "src/main.rs"
+
+[dependencies]
+mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.4.8" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }

@@ -1,0 +1,156 @@
+# Skwd wallpaper in Mochi: a control center card with what the screen shows
+# and its controls, a page with the library to pick from, the launcher's
+# "wp " search, and a word on the island when the wallpaper changes. It talks
+# to skwd-walld through skwd-helm, so wallpapers applied from the picker, a
+# playlist or a schedule show here too.
+
+[plugin]
+id = "skwd"
+name = "Skwd wallpaper"
+version = "0.1.0"
+description = "Skwd-wall's wallpapers on the control center, the launcher and the island"
+api = 1
+
+[backend]
+exec = "bin/skwd"
+build = "cargo build --release --locked --target-dir target && install -Dm755 target/release/skwd bin/skwd"
+needs = ["skwd-helm"]
+
+[[actions]]
+name = "status"
+description = "Print what each screen shows"
+
+[[actions]]
+name = "apply"
+description = "Apply a wallpaper by its library key, like we:2964987686, or a file"
+args = [
+    { name = "key", description = "A key from `skwd-helm list`, or a path" },
+    { name = "output", description = "Only this screen", optional = true, source = "output" },
+]
+
+[[actions]]
+name = "random"
+description = "Apply a random wallpaper"
+args = [
+    { name = "kind", description = "Only scenes, videos or images", kind = "choice", choices = ["any", "we", "video", "static"], optional = true },
+    { name = "favourites", description = "Only favourites", kind = "bool", optional = true },
+]
+
+[[actions]]
+name = "back"
+description = "The wallpaper before this one"
+args = [{ name = "output", description = "Only this screen", optional = true, source = "output" }]
+
+[[actions]]
+name = "forward"
+description = "The wallpaper after this one, after going back"
+args = [{ name = "output", description = "Only this screen", optional = true, source = "output" }]
+
+[[actions]]
+name = "next"
+description = "The playlist's next wallpaper"
+args = [{ name = "output", description = "Only this screen", optional = true, source = "output" }]
+
+[[actions]]
+name = "prev"
+description = "The playlist's previous wallpaper"
+args = [{ name = "output", description = "Only this screen", optional = true, source = "output" }]
+
+[[actions]]
+name = "pause"
+description = "Freeze animated wallpapers"
+
+[[actions]]
+name = "resume"
+description = "Unfreeze animated wallpapers"
+
+[[actions]]
+name = "toggle"
+description = "Freeze or unfreeze animated wallpapers"
+
+[[actions]]
+name = "mute"
+description = "Mute the wallpaper's sound"
+args = [{ name = "output", description = "Only this screen", optional = true, source = "output" }]
+
+[[actions]]
+name = "unmute"
+description = "Unmute the wallpaper's sound"
+args = [{ name = "output", description = "Only this screen", optional = true, source = "output" }]
+
+[[actions]]
+name = "toggle-mute"
+description = "Mute or unmute the wallpaper's sound"
+args = [{ name = "output", description = "Only this screen", optional = true, source = "output" }]
+
+[[actions]]
+name = "volume"
+description = "Set the wallpaper's volume"
+args = [
+    { name = "level", description = "0 to 100", kind = "int" },
+    { name = "output", description = "Only this screen", optional = true, source = "output" },
+]
+
+[[actions]]
+name = "favourite"
+description = "Mark or unmark a wallpaper as a favourite, the one showing by default"
+args = [{ name = "key", description = "A key from `skwd-helm list`", optional = true }]
+
+[[actions]]
+name = "picker"
+description = "Open or close skwd-wall's picker"
+
+[[actions]]
+name = "refresh"
+description = "Read the library and the screens again"
+
+[[actions]]
+name = "search"
+description = "Find wallpapers by name, for the launcher"
+args = [{ name = "query", kind = "string", optional = true, rest = true }]
+
+[[actions]]
+name = "pick"
+description = "Apply the wallpaper the launcher picked"
+args = [{ name = "id" }]
+
+[[contributions]]
+target = "control-center"
+kind = "card"
+id = "wallpaper"
+view = "Card"
+title = "Wallpaper"
+icon = "wallpaper"
+order = 40
+options = { span = 2, rows = 2, page = "library" }
+
+[[contributions]]
+target = "control-center"
+kind = "page"
+id = "library"
+view = "Page"
+title = "Wallpapers"
+icon = "wallpaper"
+order = 40
+
+[[contributions]]
+target = "launcher"
+kind = "provider"
+id = "skwd"
+title = "Wallpapers"
+order = 20
+options = { prefix = "wp ", search = "search", pick = "pick" }
+
+[[contributions]]
+target = "mochi"
+kind = "preload"
+id = "page"
+view = "Page"
+title = "Wallpapers"
+
+[settings.notice_seconds]
+min = 1
+max = 15
+
+[settings.mature]
+choices = ["show", "blur", "hide"]
