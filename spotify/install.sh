@@ -22,9 +22,18 @@ case $players in
     ;;
 esac
 
-for cmd in git cargo curl playerctl sha256sum; do
+for cmd in git cargo nasm curl playerctl sha256sum; do
     command -v "$cmd" >/dev/null || { echo "install.sh: $cmd is missing" >&2; exit 1; }
 done
+# skwd-wall-vk's build reads the Vulkan headers (vulkan-headers on Arch).
+headers=no
+for include in ${VULKAN_SDK:+"$VULKAN_SDK/include"} /usr/include /usr/local/include; do
+    [ -f "$include/vulkan/vulkan_core.h" ] && headers=yes
+done
+if [ "$headers" = no ]; then
+    echo "install.sh: the Vulkan headers are missing (vulkan/vulkan_core.h); install vulkan-headers" >&2
+    exit 1
+fi
 
 # pacman's 1.0.0_beta.29-1 is the tag v1.0.0-beta.29.
 installed=$(pacman -Q skwd-paper-bin 2>/dev/null | awk '{print $2}' || true)
