@@ -173,6 +173,10 @@ struct Wall {
     /// What each screen showed at the last refresh, to notice changes.
     shown: Vec<(String, String)>,
     loaded: bool,
+    /// The state last published, to publish only changes: each new state
+    /// sends the whole library to the views, and the page's grid goes back
+    /// to the top when its list is replaced.
+    published: Option<Value>,
 }
 
 fn main() -> std::process::ExitCode {
@@ -426,7 +430,16 @@ impl Wall {
         }
     }
 
-    fn publish(&self, ctx: &ModuleCtx) {
+    fn publish(&mut self, ctx: &ModuleCtx) {
+        let state = self.state(ctx);
+        if self.published.as_ref() != Some(&state) {
+            ctx.publish_state(state.clone());
+            self.published = Some(state);
+        }
+    }
+
+    /// The state the views read.
+    fn state(&self, ctx: &ModuleCtx) -> Value {
         let main = self.main_output(ctx);
         let current = main.map(|output| {
             let key = output.key(&self.library);
@@ -463,7 +476,7 @@ impl Wall {
         let library: Vec<Value> =
             self.library.iter().filter(|item| self.listed(item)).map(Item::json).collect();
         let count = |kind: &str| self.library.iter().filter(|item| self.listed(item) && item.kind == kind).count();
-        ctx.publish_state(json!({
+        json!({
             "available": self.available,
             "problem": self.problem,
             "current": current,
@@ -482,7 +495,7 @@ impl Wall {
                 "static": count("static"),
                 "favourites": self.library.iter().filter(|item| self.listed(item) && item.favourite != 0).count(),
             },
-        }));
+        })
     }
 
     /// Runs an action. Says whether the state may have changed.

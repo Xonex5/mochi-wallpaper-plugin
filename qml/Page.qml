@@ -59,7 +59,12 @@ Item {
     property var hovered: null
     property string filter: recent.length > 0 ? "recent" : "all"
 
-    readonly property var shown: {
+    // What the grid shows. A new state brings new arrays even when the
+    // library didn't change, and a new model resets the grid to the top, so
+    // `shown` takes `matching` only when the list itself changed.
+    property var shown: []
+    property string shownText: ""
+    readonly property var matching: {
         const query = search.text.trim().toLowerCase().split(/\s+/).filter(word => word !== "");
         let items = root.library;
         if (root.filter === "recent") {
@@ -79,6 +84,17 @@ Item {
             });
         return items;
     }
+
+    function takeMatching() {
+        const text = JSON.stringify(matching);
+        if (text !== shownText) {
+            shownText = text;
+            shown = matching;
+        }
+    }
+
+    onMatchingChanged: takeMatching()
+    Component.onCompleted: takeMatching()
 
     readonly property int columns: 3
     readonly property real cellWidth: Math.floor(width / columns)
