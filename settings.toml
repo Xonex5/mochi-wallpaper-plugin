@@ -10,7 +10,8 @@
 # theme = false
 # Where that picture goes.
 # theme_file = "~/.cache/mochi/skwd-wallpaper.webp"
-# The program that drives skwd-walld.
+# The program that drives skwd-walld. mochid checks for skwd-helm on the
+# PATH whatever this says, and warns when it's missing.
 # helm = "skwd-helm"
 # The picker, started when it isn't running.
 # picker = "skwd-wall-v2"

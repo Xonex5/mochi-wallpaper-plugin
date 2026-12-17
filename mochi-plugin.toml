@@ -14,7 +14,10 @@ api = 1
 [backend]
 exec = "bin/skwd"
 build = "cargo build --release --locked --target-dir target && install -Dm755 target/release/skwd bin/skwd"
-needs = ["skwd-helm"]
+# skwd-helm drives skwd-walld, setsid starts the picker and mochi reloads
+# the theme. needs can't read settings: with `helm` set to another
+# program, mochid still looks for skwd-helm and warns when it's missing.
+needs = ["skwd-helm", "setsid", "mochi"]
 
 [[actions]]
 name = "status"
