@@ -6,7 +6,7 @@
 //! launcher follow wallpapers applied from anywhere: the picker, a playlist,
 //! a schedule or `mochi ipc skwd`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -16,10 +16,16 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
-/// How long skwd-walld's events wait before a refresh, so a burst of them
+/// How long skwd-walld goes quiet before a refresh, so a burst of events
 /// (an apply sends several) costs one.
 const SETTLE: Duration = Duration::from_millis(250);
+/// The longest a refresh waits for the events to stop, from the first one:
+/// a scan sends `thumbnail_updated` for minutes, and the library refresh
+/// is the costly one.
+const SETTLE_MAX: Duration = Duration::from_secs(1);
+const SETTLE_MAX_LIBRARY: Duration = Duration::from_secs(2);
 /// A refresh every so often, in case an event was missed.
 const POLL: Duration = Duration::from_secs(60);
 /// Before `skwd-helm watch` runs again after it stopped.
@@ -113,18 +119,48 @@ impl Item {
         })
     }
 
-    /// Reads the Workshop rating from the wallpaper's project.json.
-    fn rate(&mut self) {
-        #[derive(Deserialize)]
-        struct Project {
-            #[serde(default)]
-            contentrating: String,
-        }
-        let project = std::path::Path::new(&self.path).join("project.json");
-        self.mature = std::fs::read(project)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Project>(&bytes).ok())
-            .is_some_and(|project| matches!(project.contentrating.as_str(), "Mature" | "Questionable"));
+}
+
+/// Whether the Workshop rates the wallpaper in folder `path` Mature or
+/// Questionable, from its project.json. Reads the disk.
+fn mature(path: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Project {
+        #[serde(default)]
+        contentrating: String,
+    }
+    let project = std::path::Path::new(path).join("project.json");
+    std::fs::read(project)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Project>(&bytes).ok())
+        .is_some_and(|project| matches!(project.contentrating.as_str(), "Mature" | "Questionable"))
+}
+
+/// A refresh waiting for skwd-walld's events to stop: due `SETTLE` after the
+/// last one, and at most `SETTLE_MAX` after the first.
+#[derive(Default)]
+struct Pending {
+    /// The first and the last event since the last refresh.
+    events: Option<(Instant, Instant)>,
+    /// Whether the library needs reading again too.
+    library: bool,
+}
+
+impl Pending {
+    fn poke(&mut self, now: Instant, library: bool) {
+        let (first, _) = self.events.unwrap_or((now, now));
+        self.events = Some((first, now));
+        self.library |= library;
+    }
+
+    fn due(&self) -> Option<Instant> {
+        let max = if self.library { SETTLE_MAX_LIBRARY } else { SETTLE_MAX };
+        self.events.map(|(first, last)| (last + SETTLE).min(first + max))
+    }
+
+    /// Empties it; says whether the library needs reading.
+    fn take(&mut self) -> bool {
+        std::mem::take(self).library
     }
 }
 
@@ -173,6 +209,12 @@ struct Wall {
     /// What each screen showed at the last refresh, to notice changes.
     shown: Vec<(String, String)>,
     loaded: bool,
+    /// `skwd-helm list --json` as last read, to skip the work when it's the
+    /// same.
+    list_text: String,
+    /// Each wallpaper folder's rating, read once: project.json doesn't
+    /// change once downloaded.
+    ratings: HashMap<String, bool>,
     /// The state last published, to publish only changes: each new state
     /// sends the whole library to the views, and the page's grid goes back
     /// to the top when its list is replaced.
@@ -191,13 +233,12 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
     wall.refresh(&ctx, true).await;
     let mut poll = tokio::time::interval(POLL);
     poll.tick().await;
-    // When a refresh is due, and whether the library needs one too.
-    let mut due: Option<tokio::time::Instant> = None;
-    let mut library_due = false;
+    let mut pending = Pending::default();
     // The card speaks for the focused screen: follow the focus.
     let mut compositor = ctx.compositor_changes();
     let mut focused = ctx.compositor().focused_output;
     loop {
+        let due = pending.due();
         let settle = async {
             match due {
                 Some(at) => tokio::time::sleep_until(at).await,
@@ -209,7 +250,7 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                 None => return Ok(()),
                 Some(ModuleEvent::Command(command)) => {
                     if wall.command(&ctx, command).await {
-                        due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
+                        pending.poke(Instant::now(), false);
                     }
                 }
                 Some(_) => {}
@@ -217,22 +258,14 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
             // Disabled once the watcher is gone, instead of returning None
             // in a loop.
             Some(change) = changes.recv() => match change {
-                Change::Library => {
-                    library_due = true;
-                    due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
-                }
-                Change::Outputs => {
-                    due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
-                }
+                Change::Library => pending.poke(Instant::now(), true),
+                Change::Outputs => pending.poke(Instant::now(), false),
                 Change::Gone => {
                     wall.available = false;
                     wall.problem = "skwd-walld isn't running".into();
                     wall.publish(&ctx);
                 }
-                Change::Back => {
-                    library_due = true;
-                    due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
-                }
+                Change::Back => pending.poke(Instant::now(), true),
             },
             // Workspaces and windows change far more often than the focused
             // screen.
@@ -244,8 +277,8 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                 }
             }
             () = settle => {
-                due = None;
-                wall.refresh(&ctx, std::mem::take(&mut library_due)).await;
+                let library = pending.take();
+                wall.refresh(&ctx, library).await;
             }
             _ = poll.tick() => wall.refresh(&ctx, false).await,
         }
@@ -318,15 +351,20 @@ impl Wall {
 
     async fn refresh(&mut self, ctx: &ModuleCtx, library: bool) {
         if library || !self.loaded {
-            match self.helm(&["list", "--json"]).await.and_then(|text| parse_library(&text)) {
-                Ok(mut items) => {
-                    for item in &mut items {
-                        item.rate();
-                    }
-                    self.library = items;
-                    self.loaded = true;
-                }
+            let listed = match self.helm(&["list", "--json"]).await {
+                Ok(text) => text,
                 Err(error) => return self.fail(ctx, error),
+            };
+            // A new thumbnail often leaves the list as it was.
+            if !self.loaded || listed != self.list_text {
+                match parse_library(&listed) {
+                    Ok(items) => {
+                        self.library = self.rated(items).await;
+                        self.list_text = listed;
+                        self.loaded = true;
+                    }
+                    Err(error) => return self.fail(ctx, error),
+                }
             }
         }
         let outputs = self.helm(&["current", "--json"]).await.and_then(|text| {
@@ -361,6 +399,35 @@ impl Wall {
             self.changed(ctx, &changed);
         }
         self.publish(ctx);
+    }
+
+    /// Marks the mature wallpapers, reading the ratings not known yet on a
+    /// blocking thread.
+    async fn rated(&mut self, mut items: Vec<Item>) -> Vec<Item> {
+        let unknown: Vec<String> = items
+            .iter()
+            .filter(|item| !self.ratings.contains_key(&item.path))
+            .map(|item| item.path.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if !unknown.is_empty() {
+            let read = tokio::task::spawn_blocking(move || {
+                unknown.into_iter().map(|path| (mature(&path), path)).collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for (mature, path) in read {
+                self.ratings.insert(path, mature);
+            }
+        }
+        // Forget the wallpapers that left the library.
+        let paths: HashSet<&str> = items.iter().map(|item| item.path.as_str()).collect();
+        self.ratings.retain(|path, _| paths.contains(path.as_str()));
+        for item in &mut items {
+            item.mature = self.ratings.get(&item.path).copied().unwrap_or(false);
+        }
+        items
     }
 
     fn fail(&mut self, ctx: &ModuleCtx, error: String) {
@@ -536,6 +603,9 @@ impl Wall {
                 return false;
             }
             "refresh" => {
+                // Read everything again, ratings too.
+                self.ratings.clear();
+                self.list_text.clear();
                 self.refresh(ctx, true).await;
                 command.reply(Ok(()));
                 return false;
@@ -782,6 +852,30 @@ mod tests {
     fn history_lists_newest_first_without_repeats() {
         let text = r#"{"outputs":{"DP-2":{"entries":[{"we_id":"1","path":"","ty":"we"},{"we_id":"2","path":"","ty":"we"},{"we_id":"","path":"/p/cat.png","ty":"static"}],"pos":2},"MOCHI-SHARE":{"entries":[{"we_id":"9"}],"pos":0}}}"#;
         assert_eq!(parse_history(text), vec!["static:cat.png", "we:2", "we:1"]);
+    }
+
+    #[test]
+    fn a_burst_of_events_refreshes_once_after_it_stops() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut pending = Pending::default();
+        assert_eq!(pending.due(), None);
+        pending.poke(start, false);
+        assert_eq!(pending.due(), Some(start + SETTLE));
+        // Each event pushes it back.
+        pending.poke(start + ms(200), false);
+        assert_eq!(pending.due(), Some(start + ms(200) + SETTLE));
+        // Up to SETTLE_MAX after the first.
+        pending.poke(start + ms(900), false);
+        assert_eq!(pending.due(), Some(start + SETTLE_MAX));
+        // The library waits longer.
+        pending.poke(start + ms(900), true);
+        assert_eq!(pending.due(), Some(start + ms(900) + SETTLE));
+        pending.poke(start + ms(1900), true);
+        assert_eq!(pending.due(), Some(start + SETTLE_MAX_LIBRARY));
+        assert!(pending.take());
+        assert_eq!(pending.due(), None);
+        assert!(!pending.take());
     }
 
     #[test]
