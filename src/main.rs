@@ -28,8 +28,13 @@ const SETTLE_MAX: Duration = Duration::from_secs(1);
 const SETTLE_MAX_LIBRARY: Duration = Duration::from_secs(2);
 /// A refresh every so often, in case an event was missed.
 const POLL: Duration = Duration::from_secs(60);
-/// Before `skwd-helm watch` runs again after it stopped.
+/// Before `skwd-helm watch` runs again after it stopped. Each time it
+/// stops soon after starting, the wait doubles, up to `RETRY_MAX`.
 const RETRY: Duration = Duration::from_secs(3);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+/// A watch that ran this long counts as having reached skwd-walld: the
+/// next wait goes back to `RETRY`.
+const STEADY: Duration = Duration::from_secs(60);
 /// The most results the launcher gets.
 const RESULTS: usize = 40;
 /// Outputs that aren't screens: Mochi's own screen-share output.
@@ -260,11 +265,14 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
             Some(change) = changes.recv() => match change {
                 Change::Library => pending.poke(Instant::now(), true),
                 Change::Outputs => pending.poke(Instant::now(), false),
-                Change::Gone => {
+                // Sent at each failed try while skwd-walld is down: only the
+                // first one is news.
+                Change::Gone if wall.available => {
                     wall.available = false;
                     wall.problem = "skwd-walld isn't running".into();
                     wall.publish(&ctx);
                 }
+                Change::Gone => {}
                 Change::Back => pending.poke(Instant::now(), true),
             },
             // Workspaces and windows change far more often than the focused
@@ -300,7 +308,9 @@ enum Change {
 /// when skwd-walld goes away and comes back.
 async fn watch(helm: String, changes: mpsc::UnboundedSender<Change>) {
     let mut first = true;
+    let mut wait = RETRY;
     loop {
+        let started = Instant::now();
         let child = Command::new(&helm)
             .arg("watch")
             .stdin(Stdio::null())
@@ -340,8 +350,19 @@ async fn watch(helm: String, changes: mpsc::UnboundedSender<Change>) {
         if changes.send(Change::Gone).is_err() {
             return;
         }
-        tokio::time::sleep(RETRY).await;
+        tokio::time::sleep(backoff(&mut wait, started.elapsed())).await;
     }
+}
+
+/// How long to wait before the next try, after one that ran for `ran`.
+/// `next` holds the wait for a quick failure, and doubles with each.
+fn backoff(next: &mut Duration, ran: Duration) -> Duration {
+    if ran >= STEADY {
+        *next = RETRY;
+    }
+    let wait = *next;
+    *next = (wait * 2).min(RETRY_MAX);
+    wait
 }
 
 impl Wall {
@@ -876,6 +897,17 @@ mod tests {
         assert!(pending.take());
         assert_eq!(pending.due(), None);
         assert!(!pending.take());
+    }
+
+    #[test]
+    fn the_watch_waits_longer_after_each_quick_failure() {
+        let quick = Duration::from_millis(10);
+        let mut next = RETRY;
+        let waits: Vec<u64> = (0..7).map(|_| backoff(&mut next, quick).as_secs()).collect();
+        assert_eq!(waits, [3, 6, 12, 24, 48, 60, 60]);
+        // A watch that ran a while starts over.
+        assert_eq!(backoff(&mut next, STEADY), RETRY);
+        assert_eq!(backoff(&mut next, quick).as_secs(), 6);
     }
 
     #[test]
