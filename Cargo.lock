@@ -57,6 +57,7 @@ dependencies = [
 name = "mochi-plugin-skwd"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mochi-sdk",
  "serde",
  "serde_json",

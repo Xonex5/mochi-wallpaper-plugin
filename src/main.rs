@@ -339,13 +339,15 @@ async fn watch(helm: String, changes: mpsc::UnboundedSender<Change>) {
     let mut wait = RETRY;
     loop {
         let started = Instant::now();
-        let child = Command::new(&helm)
+        let mut command = Command::new(&helm);
+        command
             .arg("watch")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
+            .kill_on_drop(true);
+        die_with_parent(&mut command);
+        let child = command.spawn();
         if let Ok(mut child) = child
             && let Some(stdout) = child.stdout.take()
         {
@@ -379,6 +381,30 @@ async fn watch(helm: String, changes: mpsc::UnboundedSender<Change>) {
             return;
         }
         tokio::time::sleep(backoff(&mut wait, started.elapsed())).await;
+    }
+}
+
+/// Has the child get SIGTERM when this process dies, even killed, when
+/// `kill_on_drop` can't run: mochid sends its backends SIGTERM when it
+/// dies, and SIGKILL to one that doesn't stop. The signal comes when the
+/// thread that spawned the child ends, here the runtime's only thread.
+fn die_with_parent(command: &mut Command) {
+    // SAFETY: the closure runs in the forked child before exec, where only
+    // async-signal-safe calls are allowed: prctl and getppid are. It reads
+    // `parent`, a plain integer copied in.
+    let parent = std::process::id();
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent died before prctl: nobody will send the signal.
+            if libc::getppid() as u32 != parent {
+                // No allocation here: other threads may hold malloc's lock.
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
     }
 }
 
@@ -969,6 +995,38 @@ mod tests {
         assert!(newly_shown(&[], &now).is_empty());
         let now = [showing("DP-2", "we:2", "we:2"), showing("HDMI-A-1", "/p/cat.png", "static:cat.png")];
         assert_eq!(newly_shown(&before, &now), [&now[0]]);
+    }
+
+    #[test]
+    fn the_watch_dies_with_the_thread_that_started_it() {
+        let pid = std::thread::spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                let mut command = Command::new("sleep");
+                command.arg("30");
+                die_with_parent(&mut command);
+                let child = command.spawn().unwrap();
+                let pid = child.id().unwrap();
+                // No kill_on_drop: only the signal can end it.
+                std::mem::forget(child);
+                pid
+            })
+        })
+        .join()
+        .unwrap();
+        let state = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit_once(") ").map(|(_, rest)| rest.chars().next().unwrap_or('?')))
+        };
+        for _ in 0..100 {
+            if matches!(state(), None | Some('Z')) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        panic!("sleep {pid} outlived the thread that started it");
     }
 
     #[test]
