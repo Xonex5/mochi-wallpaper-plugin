@@ -190,6 +190,9 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
     // When a refresh is due, and whether the library needs one too.
     let mut due: Option<tokio::time::Instant> = None;
     let mut library_due = false;
+    // The card speaks for the focused screen: follow the focus.
+    let mut compositor = ctx.compositor_changes();
+    let mut focused = ctx.compositor().focused_output;
     loop {
         let settle = async {
             match due {
@@ -227,6 +230,15 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                     due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
                 }
             },
+            // Workspaces and windows change far more often than the focused
+            // screen.
+            Ok(()) = compositor.changed() => {
+                let now = compositor.borrow_and_update().focused_output.clone();
+                if now != focused {
+                    focused = now;
+                    wall.publish(&ctx);
+                }
+            }
             () = settle => {
                 due = None;
                 wall.refresh(&ctx, std::mem::take(&mut library_due)).await;

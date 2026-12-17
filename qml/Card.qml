@@ -186,7 +186,8 @@ Item {
                     icon: "favorite"
                     size: 18
                     tone: root.favourite ? "accent" : "ghost"
-                    onClicked: Daemon.command("skwd", "favourite", [])
+                    // The wallpaper the card shows, even if the focus just moved.
+                    onClicked: Daemon.command("skwd", "favourite", root.current?.key ? [root.current.key] : [])
                 }
 
                 IconButton {
