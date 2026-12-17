@@ -106,6 +106,7 @@ Run it again after each skwd-paper-bin update. To undo it, delete
 | `favourite [key]` | Toggle the favourite, the one showing by default |
 | `apply <key> [output]` | A wallpaper by its key from `skwd-helm list` |
 | `picker` | Open or close skwd-wall's picker |
+| `refresh` | Read the library, the ratings and the screens again |
 | `status` | What each screen shows |
 
 ```lua
