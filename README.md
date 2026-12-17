@@ -58,7 +58,10 @@ them with a patch to skwd-wall's renderer, `skwd-wall-vk` from
   Spotify's cover and the scene shows an empty square. The patched renderer
   reads covers from `~/.cache/skwd-paper/media-art`, and `skwd-media-art`, a
   small user service, downloads each new cover there with `playerctl` and
-  `curl`. The colors taken from the cover then work too.
+  `curl`. The colors taken from the cover then work too. It only fetches
+  covers of the players in `SKWD_MEDIA_PLAYERS`, over https, from public
+  host names, without following redirects, since a player's cover URL can
+  point anywhere, a server on your network included.
 - **Shader errors.** Some effects failed to compile and were left out:
   `pow()` between a float and a vector, and swizzles like `.zw` on a value
   the fragment shader declares smaller than the vertex shader does. The

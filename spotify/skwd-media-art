@@ -1,17 +1,52 @@
 #!/bin/bash
-# Downloads MPRIS album art (http/https URLs, e.g. Spotify) into the cache that
-# the patched skwd-wall-vk reads. The renderer itself has no network access.
+# Downloads the album art of the music players media scenes show first
+# (SKWD_MEDIA_PLAYERS, like spotifast,spotify) into the cache that the patched
+# skwd-wall-vk reads. The renderer itself has no network access.
+#
+# Only https URLs to named public hosts are fetched, without following
+# redirects: a player's art URL can point anywhere, and this runs as the user.
 set -u
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/skwd-paper/media-art"
+players=${SKWD_MEDIA_PLAYERS:-spotifast,spotify}
+case $players in
+'' | *[!A-Za-z0-9._,-]*)
+    echo "skwd-media-art: SKWD_MEDIA_PLAYERS=$players isn't a list of player names" >&2
+    exit 1
+    ;;
+esac
 mkdir -p "$dir"
+
+# Whether the URL is https to a public host name: no IP address, no user, no
+# localhost or local network name.
+public() {
+    local authority host
+    case $1 in https://*) ;; *) return 1 ;; esac
+    authority=${1#https://}
+    authority=${authority%%[/?#]*}
+    # A user before the host, or an IPv6 address.
+    case $authority in *@* | \[*) return 1 ;; esac
+    host=${authority%%:*}
+    host=${host,,}
+    host=${host%.}
+    case $host in
+    '' | *[!a-z0-9.-]* | *..*) return 1 ;;
+    localhost | *.localhost | *.local | *.lan | *.home | *.internal | *.home.arpa) return 1 ;;
+    # One label: a name on the local network, or a number.
+    *.*) ;;
+    *) return 1 ;;
+    esac
+    # Top-level domains start with a letter. Every way to write an IPv4
+    # address (127.0.0.1, 127.1, 0x7f.1) ends with a number.
+    case ${host##*.} in [a-z]*) return 0 ;; *) return 1 ;; esac
+}
 
 fetch() {
     local url=$1 key tmp
-    case $url in http://* | https://*) ;; *) return 0 ;; esac
+    public "$url" || return 0
     key=$(printf '%s' "$url" | sha256sum | cut -d' ' -f1)
     [ -s "$dir/$key" ] && return 0
     tmp=$(mktemp "$dir/.part.XXXXXX") || return 0
-    if curl -fsSL --proto '=http,https' --max-time 15 --max-filesize 8388608 -o "$tmp" -- "$url"; then
+    if curl -fsS --proto '=https' --max-redirs 0 --max-time 15 --max-filesize 8388608 -o "$tmp" -- "$url"; then
         mv -f -- "$tmp" "$dir/$key"
     else
         rm -f -- "$tmp"
@@ -21,7 +56,8 @@ fetch() {
         sort -rn | tail -n +301 | cut -d' ' -f2- | xargs -r -d '\n' rm -f --
 }
 
-playerctl --all-players --follow metadata --format '{{mpris:artUrl}}' 2>/dev/null |
+# --player follows the first of them that's open, as the renderer does.
+playerctl --player="$players" --follow metadata --format '{{mpris:artUrl}}' 2>/dev/null |
     while IFS= read -r url; do
         [ -n "$url" ] && fetch "$url" &
     done

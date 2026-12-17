@@ -15,6 +15,13 @@ src=${XDG_CACHE_HOME:-$HOME/.cache}/skwd-paper-src
 lib=$HOME/.local/lib/skwd-paper-local
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 
+case $players in
+'' | *[!A-Za-z0-9._,-]*)
+    echo "install.sh: SKWD_MEDIA_PLAYERS=$players isn't a comma-separated list of player names" >&2
+    exit 1
+    ;;
+esac
+
 for cmd in git cargo curl playerctl sha256sum; do
     command -v "$cmd" >/dev/null || { echo "install.sh: $cmd is missing" >&2; exit 1; }
 done
@@ -41,7 +48,10 @@ echo "Building skwd-wall-vk $tag (needs vulkan-headers and nasm)"
 install -Dm755 "$src/target/release/skwd-wall-vk" "$lib/skwd-wall-vk"
 install -Dm644 "$here/skwd-paper.patch" "$lib/patches.diff"
 install -Dm755 "$here/skwd-media-art" "$HOME/.local/bin/skwd-media-art"
-install -Dm644 "$here/skwd-media-art.service" "$units/skwd-media-art.service"
+# The helper downloads covers for the same players the renderer puts first.
+mkdir -p "$units"
+sed "s/^Environment=SKWD_MEDIA_PLAYERS=.*/Environment=SKWD_MEDIA_PLAYERS=$players/" \
+    "$here/skwd-media-art.service" >"$units/skwd-media-art.service"
 mkdir -p "$units/skwd-walld.service.d"
 cat > "$units/skwd-walld.service.d/local-renderer.conf" <<EOF
 # Patched skwd-wall-vk ($tag, shader fixes, album art cache, player priority).
@@ -53,6 +63,8 @@ Environment=SKWD_MEDIA_PLAYERS=$players
 EOF
 
 systemctl --user daemon-reload
-systemctl --user enable --now skwd-media-art.service
+systemctl --user enable skwd-media-art.service
+# Restarted, not only started, so a running helper takes the new list.
+systemctl --user restart skwd-media-art.service
 systemctl --user restart skwd-walld.service
 echo "Done: skwd-walld now runs $lib/skwd-wall-vk"

@@ -3,6 +3,9 @@ Description=Download MPRIS album art for skwd-wall scenes
 After=graphical-session.target
 
 [Service]
+# The players whose covers it downloads, the ones media scenes show first.
+# install.sh writes the same list in skwd-walld's drop-in.
+Environment=SKWD_MEDIA_PLAYERS=spotifast,spotify
 ExecStart=%h/.local/bin/skwd-media-art
 Restart=always
 RestartSec=3
