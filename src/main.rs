@@ -201,6 +201,34 @@ impl Output {
     fn real(&self) -> bool {
         self.connected && !VIRTUAL.contains(&self.name.as_str())
     }
+
+    /// What skwd says it shows, whatever the library calls it: the Workshop
+    /// id or the file.
+    fn source(&self) -> String {
+        if self.we_id.is_empty() { self.path.clone() } else { format!("we:{}", self.we_id) }
+    }
+}
+
+/// What a screen showed at a refresh.
+#[derive(Clone, Debug, PartialEq)]
+struct Showing {
+    output: String,
+    /// [`Output::source`], to notice a new wallpaper.
+    source: String,
+    /// Its library key, to name it.
+    key: String,
+}
+
+/// The screens that show something else than at the last refresh. A screen
+/// that wasn't there then, just plugged in, doesn't count.
+fn newly_shown<'a>(before: &[Showing], now: &'a [Showing]) -> Vec<&'a Showing> {
+    now.iter()
+        .filter(|showing| {
+            before
+                .iter()
+                .any(|was| was.output == showing.output && was.source != showing.source)
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -212,7 +240,7 @@ struct Wall {
     outputs: Vec<Output>,
     recent: Vec<String>,
     /// What each screen showed at the last refresh, to notice changes.
-    shown: Vec<(String, String)>,
+    shown: Vec<Showing>,
     loaded: bool,
     /// `skwd-helm list --json` as last read, to skip the work when it's the
     /// same.
@@ -407,16 +435,19 @@ impl Wall {
         self.available = true;
         self.problem.clear();
 
-        let shown: Vec<(String, String)> = self
+        let shown: Vec<Showing> = self
             .outputs
             .iter()
             .filter(|output| output.real())
-            .map(|output| (output.name.clone(), output.key(&self.library)))
+            .map(|output| Showing {
+                output: output.name.clone(),
+                source: output.source(),
+                key: output.key(&self.library),
+            })
             .collect();
         let before = std::mem::replace(&mut self.shown, shown.clone());
-        let changed: Vec<&(String, String)> =
-            shown.iter().filter(|pair| !before.contains(pair)).collect();
-        if !before.is_empty() && !changed.is_empty() {
+        let changed = newly_shown(&before, &shown);
+        if !changed.is_empty() {
             self.changed(ctx, &changed);
         }
         self.publish(ctx);
@@ -477,11 +508,21 @@ impl Wall {
     }
 
     /// Something new shows: tell the island, and the theme.
-    fn changed(&self, ctx: &ModuleCtx, changed: &[&(String, String)]) {
-        let keys: HashSet<&str> = changed.iter().map(|(_, key)| key.as_str()).collect();
-        let Some(key) = keys.iter().next() else { return };
+    fn changed(&self, ctx: &ModuleCtx, changed: &[&Showing]) {
+        // The focused screen's wallpaper, when it got a new one, else the
+        // first screen's in skwd's order.
+        let focused = ctx.compositor().focused_output;
+        let Some(lead) = changed
+            .iter()
+            .find(|showing| Some(&showing.output) == focused.as_ref())
+            .or_else(|| changed.first())
+        else {
+            return;
+        };
+        let key = lead.key.as_str();
+        let keys: HashSet<&str> = changed.iter().map(|showing| showing.key.as_str()).collect();
         let item = self.item(key);
-        let screens: Vec<&str> = changed.iter().map(|(name, _)| name.as_str()).collect();
+        let screens: Vec<&str> = changed.iter().map(|showing| showing.output.as_str()).collect();
         let all = screens.len() == self.shown.len();
         if self.settings.notify {
             let payload = json!({
@@ -758,7 +799,7 @@ impl Wall {
                 if item.favourite != 0 {
                     subtitle.push_str(" · Favourite");
                 }
-                if self.shown.iter().any(|(_, key)| *key == item.key) {
+                if self.shown.iter().any(|showing| showing.key == item.key) {
                     subtitle.push_str(" · Showing");
                 }
                 json!({
@@ -908,6 +949,26 @@ mod tests {
         // A watch that ran a while starts over.
         assert_eq!(backoff(&mut next, STEADY), RETRY);
         assert_eq!(backoff(&mut next, quick).as_secs(), 6);
+    }
+
+    #[test]
+    fn only_a_new_wallpaper_on_a_known_screen_is_news() {
+        let showing = |output: &str, source: &str, key: &str| Showing {
+            output: output.into(),
+            source: source.into(),
+            key: key.into(),
+        };
+        let before = [showing("DP-2", "we:1", "we:1"), showing("HDMI-A-1", "/p/cat.png", "/p/cat.png")];
+        // The library now names the file, and a screen was plugged in.
+        let now = [
+            showing("DP-2", "we:1", "we:1"),
+            showing("HDMI-A-1", "/p/cat.png", "static:cat.png"),
+            showing("DP-3", "we:2", "we:2"),
+        ];
+        assert!(newly_shown(&before, &now).is_empty());
+        assert!(newly_shown(&[], &now).is_empty());
+        let now = [showing("DP-2", "we:2", "we:2"), showing("HDMI-A-1", "/p/cat.png", "static:cat.png")];
+        assert_eq!(newly_shown(&before, &now), [&now[0]]);
     }
 
     #[test]
