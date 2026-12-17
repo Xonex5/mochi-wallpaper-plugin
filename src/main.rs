@@ -207,24 +207,25 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                 }
                 Some(_) => {}
             },
-            change = changes.recv() => match change {
-                Some(Change::Library) => {
+            // Disabled once the watcher is gone, instead of returning None
+            // in a loop.
+            Some(change) = changes.recv() => match change {
+                Change::Library => {
                     library_due = true;
                     due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
                 }
-                Some(Change::Outputs) => {
+                Change::Outputs => {
                     due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
                 }
-                Some(Change::Gone) => {
+                Change::Gone => {
                     wall.available = false;
                     wall.problem = "skwd-walld isn't running".into();
                     wall.publish(&ctx);
                 }
-                Some(Change::Back) => {
+                Change::Back => {
                     library_due = true;
                     due.get_or_insert_with(|| tokio::time::Instant::now() + SETTLE);
                 }
-                None => {}
             },
             () = settle => {
                 due = None;
